@@ -1,6 +1,8 @@
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.core.middleware import PayloadGuardMiddleware
 from app.core.config import settings
 from app.core.database import engine, Base
 from app.api.v1.router import api_router
@@ -13,6 +15,10 @@ app = FastAPI(
     description="SupportPulse AI Platform - AI Ticket Ingestion & Vector RAG Intelligence API"
 )
 
+# Day 10: Token budget clamping and payload size protection
+app.add_middleware(PayloadGuardMiddleware)
+
+# CORS middleware
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -22,6 +28,7 @@ app.add_middleware(
 )
 
 app.include_router(api_router, prefix="/api/v1")
+
 
 @app.get("/health", tags=["Health"])
 def health():

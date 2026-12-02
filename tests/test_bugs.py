@@ -36,8 +36,8 @@ def test_reproduce_oversized_ticket_payload():
     print(f"response: HTTP {response.status_code}, {elapsed:.2f}s, peak Python memory {peak_bytes / 1_048_576:.1f} MiB")
     print(f"body (first 200 chars): {response.text[:200]}")
 
-    # Root cause: nothing limits the input size before token processing.
+        # AI-BUG-02 fixed: the oversized text is clamped and flagged, not crashed or rejected
     assert tokens > CONTEXT_WINDOW_TOKENS
-    text_schema = app.openapi()["components"]["schemas"]["CategorizeRequest"]["properties"]["text"]
-    assert "maxLength" not in text_schema  # no size limit declared on the request schema
-    assert response.status_code != 413     # nothing rejects or truncates the payload early
+    assert response.status_code == 200
+    assert response.headers.get("x-content-truncated") == "true"
+    assert "warning" in response.headers

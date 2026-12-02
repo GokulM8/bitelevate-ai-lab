@@ -135,3 +135,48 @@ def clean_ticket_text(raw_text: str) -> str:
 
     # 10. Put protected pieces back
     return _PLACEHOLDER.sub(lambda m: protected[int(m.group(1))], text)
+
+# --- Token budgeting (AI-BUG-02) ----------------------------------------------
+CHARS_PER_TOKEN = 4            # rough rule of thumb for English text
+DEFAULT_MAX_TOKENS = 2048
+_MARKER_RESERVE = 160          # characters kept free for the truncation marker
+_HEAD_SHARE = 2 / 3            # head:tail = 2:1, like "first 2000 + last 1000 chars"
+_LAST_ERROR_CODE = re.compile(
+    r"\b(?:[A-Z][A-Z0-9]*_[A-Z0-9_]+|E\d{3,5}|[A-Za-z]+(?:Error|Exception))\b"
+)
+
+
+def estimate_tokens(text: str) -> int:
+    """Rough token estimate (about 4 characters per token, rounded up)."""
+    return (len(text) + CHARS_PER_TOKEN - 1) // CHARS_PER_TOKEN
+
+
+def clamp_text_token_budget(text: str, max_tokens: int = DEFAULT_MAX_TOKENS) -> str:
+    """Shrink text to fit a token budget while keeping what matters most.
+
+    Keeps the beginning (issue heading) and the end (final error), joined by a
+    marker such as "[... 480,000 characters truncated; last error code: ERR_500 ...]".
+    If the last error code appeared in the removed middle, the marker names it.
+    Text that already fits is returned unchanged.
+    """
+    if not text:
+        return ""
+    budget = max(max_tokens, 1) * CHARS_PER_TOKEN
+    if len(text) <= budget:
+        return text
+
+    keep = budget - _MARKER_RESERVE
+    if keep <= 0:                                   # tiny budget: no room for a marker
+        return text[:budget]
+
+    head_len = int(keep * _HEAD_SHARE)
+    tail_len = keep - head_len
+    head, tail = text[:head_len], text[-tail_len:]
+    omitted = len(text) - head_len - tail_len
+
+    codes = _LAST_ERROR_CODE.findall(text[head_len:])
+    note = ""
+    if codes and codes[-1] not in tail:
+        note = f"; last error code: {codes[-1][:60]}"
+
+    return f"{head}\n[... {omitted:,} characters truncated{note} ...]\n{tail}"
