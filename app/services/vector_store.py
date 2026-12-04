@@ -12,7 +12,9 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence
 
 import numpy as np
-
+DEFAULT_TOP_K = 3
+DEFAULT_MIN_SCORE = 0.65
+_SCORE_DECIMALS = 12  # round away float noise so equal scores tie cleanly
 
 @dataclass(frozen=True)
 class SearchResult:
@@ -176,3 +178,56 @@ class InMemoryVectorStore:
         Q = np.divide(Q, norms, out=np.zeros_like(Q), where=norms > 0)
         all_scores = Q @ self.matrix.T  # (n_queries, n_docs)
         return [self._top_results(row, top_k, min_score) for row in all_scores]
+
+        # --- ranked top-k retrieval ------------------------------------------------
+    @staticmethod
+    def _check_min_score(min_score: Optional[float]) -> None:
+        if min_score is not None and not (-1.0 <= min_score <= 1.0):
+            raise ValueError("min_score must be between -1.0 and 1.0 (or None to disable)")
+
+    def _rank_top_k(self, scores: np.ndarray, top_k: int, min_score: Optional[float]) -> List[SearchResult]:
+        """Threshold first, pick the k best with np.partition, then sort only those."""
+        scores = np.clip(np.round(scores, _SCORE_DECIMALS), -1.0, 1.0)
+        candidates = np.arange(scores.size)
+        if min_score is not None:
+            candidates = np.flatnonzero(scores >= min_score)
+        if candidates.size == 0:
+            return []
+
+        cand_scores = scores[candidates]
+        if candidates.size > top_k:
+            cutoff = cand_scores.size - top_k
+            kth_best = np.partition(cand_scores, cutoff)[cutoff]
+            keep = np.flatnonzero(cand_scores >= kth_best)  # the k best plus any ties at the cutoff
+            candidates, cand_scores = candidates[keep], cand_scores[keep]
+
+        order = np.lexsort((candidates, -cand_scores))[:top_k]  # score desc, then insertion order
+        return [
+            SearchResult(self._ids[i], self._texts[i], float(s), dict(self._metadata[i]))
+            for i, s in zip(candidates[order], cand_scores[order])
+        ]
+
+    def similarity_search(
+        self,
+        query_vec: Optional[Sequence[float]] = None,
+        top_k: int = DEFAULT_TOP_K,
+        min_score: Optional[float] = DEFAULT_MIN_SCORE,
+        *,
+        query_embedding: Optional[Sequence[float]] = None,
+    ) -> List[SearchResult]:
+        """Top-k most similar documents with cosine score >= min_score, best first.
+
+        Pass min_score=None to disable the threshold. Ties keep insertion order.
+        """
+        if query_vec is not None and query_embedding is not None:
+            raise ValueError("pass either query_vec or query_embedding, not both")
+        query = query_vec if query_vec is not None else query_embedding
+        if query is None:
+            raise ValueError("a query vector is required")
+
+        self._check_top_k(top_k)
+        self._check_min_score(min_score)
+        scores = self.similarity_scores(query)
+        if scores.size == 0:
+            return []
+        return self._rank_top_k(scores, top_k, min_score)
