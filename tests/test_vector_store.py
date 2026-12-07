@@ -336,3 +336,288 @@ def test_top_k_password_query_passes_default_threshold():
     results = store.similarity_search(embed("reset my password"))
     assert [r.doc_id for r in results] == ["kb-password"]
     assert results[0].score == pytest.approx(0.784, abs=0.01)
+
+
+def metadata_store():
+    """Knowledge base containing different product tiers."""
+
+    store = InMemoryVectorStore()
+
+    store.add_document(
+        "enterprise-sso",
+        "Advanced enterprise SSO configuration",
+        [1.0, 0.0],
+        {
+            "tier": "enterprise",
+            "status": "published",
+            "product": "enterprise_cloud",
+        },
+    )
+
+    store.add_document(
+        "free-login",
+        "Basic login configuration",
+        [4.0, 3.0],
+        {
+            "tier": "free",
+            "status": "published",
+            "product": "basic_cloud",
+        },
+    )
+
+    store.add_document(
+        "enterprise-draft",
+        "Unpublished enterprise configuration",
+        [1.0, 0.0],
+        {
+            "tier": "enterprise",
+            "status": "draft",
+            "product": "enterprise_cloud",
+        },
+    )
+
+    store.add_document(
+        "free-billing",
+        "Basic billing guide",
+        [3.0, 4.0],
+        {
+            "tier": "free",
+            "status": "published",
+            "product": "basic_cloud",
+        },
+    )
+
+    store.add_document(
+        "free-draft",
+        "Unpublished free-tier guide",
+        [0.0, 1.0],
+        {
+            "tier": "free",
+            "status": "draft",
+            "product": "basic_cloud",
+        },
+    )
+
+    return store
+
+
+def test_metadata_filter_free_tier_excludes_enterprise():
+    store = metadata_store()
+
+    results = store.similarity_search(
+        [1.0, 0.0],
+        top_k=1,
+        metadata_filter={"tier": "free"},
+    )
+
+    assert len(results) == 1
+    assert results[0].doc_id == "free-login"
+    assert results[0].metadata["tier"] == "free"
+    assert results[0].score == pytest.approx(0.8)
+
+
+def test_metadata_filter_multiple_conditions():
+    store = metadata_store()
+
+    results = store.similarity_search(
+        [1.0, 0.0],
+        top_k=10,
+        min_score=None,
+        metadata_filter={
+            "tier": "free",
+            "status": "published",
+        },
+    )
+
+    assert [r.doc_id for r in results] == [
+        "free-login",
+        "free-billing",
+    ]
+
+
+def test_metadata_filter_product_scope():
+    store = metadata_store()
+
+    results = store.similarity_search(
+        [1.0, 0.0],
+        metadata_filter={
+            "product": "enterprise_cloud",
+            "status": "published",
+        },
+    )
+
+    assert [r.doc_id for r in results] == [
+        "enterprise-sso"
+    ]
+
+
+def test_metadata_filter_keyword_alias():
+    store = metadata_store()
+
+    expected = store.similarity_search(
+        [1.0, 0.0],
+        metadata_filter={"tier": "free"},
+    )
+
+    actual = store.similarity_search(
+        [1.0, 0.0],
+        filter={"tier": "free"},
+    )
+
+    assert actual == expected
+
+
+def test_metadata_filter_no_matches():
+    store = metadata_store()
+
+    results = store.similarity_search(
+        [1.0, 0.0],
+        metadata_filter={"tier": "nonexistent"},
+    )
+
+    assert results == []
+
+
+def test_metadata_filter_missing_keys():
+    store = InMemoryVectorStore()
+
+    store.add_document(
+        "missing", "Missing metadata", [1.0, 0.0]
+    )
+
+    store.add_document(
+        "explicit-null",
+        "Explicit null metadata",
+        [1.0, 0.0],
+        {"tier": None},
+    )
+
+    assert store.similarity_search(
+        [1.0, 0.0],
+        metadata_filter={"tier": "free"},
+    ) == []
+
+    results = store.similarity_search(
+        [1.0, 0.0],
+        metadata_filter={"tier": None},
+    )
+
+    assert [r.doc_id for r in results] == ["explicit-null"]
+
+
+def test_metadata_filter_empty_filter():
+    store = metadata_store()
+
+    original = store.similarity_search([1.0, 0.0])
+
+    assert store.similarity_search(
+        [1.0, 0.0],
+        metadata_filter={},
+    ) == original
+
+    assert store.similarity_search(
+        [1.0, 0.0],
+        metadata_filter=None,
+    ) == original
+
+
+def test_metadata_filter_respects_min_score():
+    store = metadata_store()
+
+    results = store.similarity_search(
+        [1.0, 0.0],
+        top_k=10,
+        min_score=0.7,
+        metadata_filter={"tier": "free"},
+    )
+
+    assert [r.doc_id for r in results] == ["free-login"]
+
+
+def test_metadata_filter_preserves_insertion_order():
+    store = InMemoryVectorStore()
+
+    for i in range(6):
+        store.add_document(
+            f"doc-{i}",
+            f"Document {i}",
+            [1.0, 0.0],
+            {
+                "tier": "free" if i % 2 else "enterprise"
+            },
+        )
+
+    results = store.similarity_search(
+        [1.0, 0.0],
+        top_k=2,
+        metadata_filter={"tier": "free"},
+    )
+
+    assert [r.doc_id for r in results] == [
+        "doc-1",
+        "doc-3",
+    ]
+
+
+def test_metadata_filter_invalid_arguments():
+    store = metadata_store()
+
+    with pytest.raises(ValueError):
+        store.similarity_search(
+            [1.0, 0.0],
+            metadata_filter=["free"],
+        )
+
+    with pytest.raises(ValueError):
+        store.similarity_search(
+            [1.0, 0.0],
+            metadata_filter={"tier": "free"},
+            filter={"tier": "enterprise"},
+        )
+
+
+def test_metadata_filter_query_validation():
+    store = metadata_store()
+
+    with pytest.raises(ValueError):
+        store.similarity_search(
+            [1.0, 0.0, 0.0],
+            metadata_filter={"tier": "nonexistent"},
+        )
+
+def test_metadata_filter_scores_only_matching_vectors(monkeypatch):
+    store = metadata_store()
+
+    scored_shapes = []
+
+    class TrackingMatrix(np.ndarray):
+        def __matmul__(self, other):
+            scored_shapes.append(self.shape)
+            return super().__matmul__(other)
+
+    tracked_matrix = store.matrix.view(TrackingMatrix)
+
+    monkeypatch.setattr(
+        InMemoryVectorStore,
+        "matrix",
+        property(lambda self: tracked_matrix),
+    )
+
+    results = store.similarity_search(
+        [1.0, 0.0],
+        top_k=10,
+        min_score=None,
+        metadata_filter={
+            "tier": "free",
+            "status": "published",
+        },
+    )
+
+    # Only two matching vectors should be scored,
+    # not all five stored vectors.
+    assert scored_shapes == [(2, 2)]
+
+    assert [r.doc_id for r in results] == [
+        "free-login",
+        "free-billing",
+    ]
