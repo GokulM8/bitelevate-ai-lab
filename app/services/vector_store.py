@@ -185,26 +185,90 @@ class InMemoryVectorStore:
         if min_score is not None and not (-1.0 <= min_score <= 1.0):
             raise ValueError("min_score must be between -1.0 and 1.0 (or None to disable)")
 
-    def _rank_top_k(self, scores: np.ndarray, top_k: int, min_score: Optional[float]) -> List[SearchResult]:
-        """Threshold first, pick the k best with np.partition, then sort only those."""
-        scores = np.clip(np.round(scores, _SCORE_DECIMALS), -1.0, 1.0)
-        candidates = np.arange(scores.size)
+    def _filter_candidate_indices(
+        self,
+        metadata_filter: Optional[Dict[str, Any]] = None,
+    ) -> np.ndarray:
+        """Return document indices matching every metadata condition."""
+
+        if metadata_filter is not None and not isinstance(metadata_filter, dict):
+            raise ValueError("metadata_filter must be a dictionary")
+
+        if not metadata_filter:
+            return np.arange(len(self._ids), dtype=np.intp)
+
+        matching_indices = [
+            i
+            for i, metadata in enumerate(self._metadata)
+            if all(
+                key in metadata and metadata[key] == value
+                for key, value in metadata_filter.items()
+            )
+        ]
+
+        return np.asarray(matching_indices, dtype=np.intp)
+
+    def _rank_top_k(
+        self,
+        scores: np.ndarray,
+        top_k: int,
+        min_score: Optional[float],
+        candidate_indices: Optional[np.ndarray] = None,
+    ) -> List[SearchResult]:
+        """Rank candidate scores and map them to original documents."""
+
+        scores = np.clip(
+            np.round(scores, _SCORE_DECIMALS),
+            -1.0,
+            1.0,
+        )
+
+        if candidate_indices is None:
+            candidate_indices = np.arange(
+                scores.size, dtype=np.intp
+            )
+
+        positions = np.arange(scores.size)
+
         if min_score is not None:
-            candidates = np.flatnonzero(scores >= min_score)
-        if candidates.size == 0:
+            positions = np.flatnonzero(scores >= min_score)
+
+        if positions.size == 0:
             return []
 
-        cand_scores = scores[candidates]
-        if candidates.size > top_k:
-            cutoff = cand_scores.size - top_k
-            kth_best = np.partition(cand_scores, cutoff)[cutoff]
-            keep = np.flatnonzero(cand_scores >= kth_best)  # the k best plus any ties at the cutoff
-            candidates, cand_scores = candidates[keep], cand_scores[keep]
+        cand_scores = scores[positions]
 
-        order = np.lexsort((candidates, -cand_scores))[:top_k]  # score desc, then insertion order
+        if positions.size > top_k:
+            cutoff = cand_scores.size - top_k
+
+            kth_best = np.partition(
+                cand_scores, cutoff
+            )[cutoff]
+
+            keep = np.flatnonzero(
+                cand_scores >= kth_best
+            )
+
+            positions = positions[keep]
+            cand_scores = cand_scores[keep]
+
+        doc_indices = candidate_indices[positions]
+
+        order = np.lexsort(
+            (doc_indices, -cand_scores)
+        )[:top_k]
+
         return [
-            SearchResult(self._ids[i], self._texts[i], float(s), dict(self._metadata[i]))
-            for i, s in zip(candidates[order], cand_scores[order])
+            SearchResult(
+                self._ids[i],
+                self._texts[i],
+                float(score),
+                dict(self._metadata[i]),
+            )
+            for i, score in zip(
+                doc_indices[order],
+                cand_scores[order],
+            )
         ]
 
     def similarity_search(
@@ -212,22 +276,64 @@ class InMemoryVectorStore:
         query_vec: Optional[Sequence[float]] = None,
         top_k: int = DEFAULT_TOP_K,
         min_score: Optional[float] = DEFAULT_MIN_SCORE,
+        metadata_filter: Optional[Dict[str, Any]] = None,
         *,
         query_embedding: Optional[Sequence[float]] = None,
+        filter: Optional[Dict[str, Any]] = None,
     ) -> List[SearchResult]:
-        """Top-k most similar documents with cosine score >= min_score, best first.
+        """Retrieve ranked documents within an optional metadata scope.
 
-        Pass min_score=None to disable the threshold. Ties keep insertion order.
+        Metadata conditions use exact-match AND logic.
+        Filtering occurs before cosine similarity computation.
         """
+
         if query_vec is not None and query_embedding is not None:
-            raise ValueError("pass either query_vec or query_embedding, not both")
-        query = query_vec if query_vec is not None else query_embedding
+            raise ValueError(
+                "pass either query_vec or query_embedding, not both"
+            )
+
+        query = (
+            query_vec
+            if query_vec is not None
+            else query_embedding
+        )
+
         if query is None:
             raise ValueError("a query vector is required")
 
+        if metadata_filter is not None and filter is not None:
+            raise ValueError(
+                "pass either metadata_filter or filter, not both"
+            )
+
+        active_filter = (
+            metadata_filter
+            if metadata_filter is not None
+            else filter
+        )
+
         self._check_top_k(top_k)
         self._check_min_score(min_score)
-        scores = self.similarity_scores(query)
-        if scores.size == 0:
+
+        q = self._normalize(self._prepare(query))
+
+        candidate_indices = self._filter_candidate_indices(
+            active_filter
+        )
+
+        if candidate_indices.size == 0:
             return []
-        return self._rank_top_k(scores, top_k, min_score)
+
+        if candidate_indices.size == len(self._ids):
+            scores = self.matrix @ q
+        else:
+            candidate_matrix = self.matrix[candidate_indices]
+            scores = candidate_matrix @ q
+
+        return self._rank_top_k(
+            scores,
+            top_k,
+            min_score,
+            candidate_indices,
+        )
+
