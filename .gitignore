@@ -5,3 +5,4 @@ __pycache__/
 *.sqlite
 .env
 .venv/
+data/vector_db/
