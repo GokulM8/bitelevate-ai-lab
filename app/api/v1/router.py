@@ -1,5 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
+from app.schemas.support import RAGRequest, RAGResponse
+from app.services.rag_engine import rag_engine
 from typing import List
 
 from app.core.database import get_db
@@ -49,12 +51,23 @@ def suggest_reply(req: SuggestReplyRequest):
     return {"suggested_reply": reply, "provider": settings.LLM_PROVIDER}
 
 # Knowledge Base RAG Search
-@api_router.post("/knowledge-base", response_model=KnowledgeDocResponse, tags=["Knowledge Base"])
+@api_router.post(
+    "/knowledge-base",
+    response_model=KnowledgeDocResponse,
+    tags=["Knowledge Base"],
+)
 def create_kb_doc(doc_in: KnowledgeDocCreate, db: Session = Depends(get_db)):
-    doc = KnowledgeDoc(title=doc_in.title, content=doc_in.content, category=doc_in.category)
+    doc = KnowledgeDoc(
+        title=doc_in.title,
+        content=doc_in.content,
+        category=doc_in.category,
+        url=doc_in.url,
+    )
+
     db.add(doc)
     db.commit()
     db.refresh(doc)
+
     return doc
 
 @api_router.get("/knowledge-base/search", response_model=List[KBSearchResponse], tags=["Knowledge Base"])
@@ -75,3 +88,15 @@ def search_kb(query: str, db: Session = Depends(get_db)):
 
     results.sort(key=lambda x: x["similarity_score"], reverse=True)
     return results[:5]
+
+
+@api_router.post(
+    "/knowledge-base/ask",
+    response_model=RAGResponse,
+    tags=["Knowledge Base"],
+)
+def ask_knowledge_base(
+    req: RAGRequest,
+    db: Session = Depends(get_db),
+):
+    return rag_engine.answer_query(req.query, db)
