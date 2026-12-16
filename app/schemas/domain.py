@@ -36,6 +36,7 @@ class SuggestReplyResponse(BaseModel):
 class KnowledgeDocCreate(BaseModel):
     title: str
     content: str
+    url: Optional[str] = None
     category: str
 
 class KnowledgeDocResponse(BaseModel):
@@ -43,6 +44,7 @@ class KnowledgeDocResponse(BaseModel):
     id: str
     title: str
     content: str
+    url: Optional[str] = None
     category: str
     created_at: datetime
 
