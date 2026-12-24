@@ -1,9 +1,9 @@
 import uuid
 from datetime import datetime, timezone
 from sqlalchemy import Column, String, Text, DateTime, Float, JSON, create_engine
-from sqlalchemy.orm import declarative_base
+from app.core.database import Base
 
-Base = declarative_base()
+
 
 def generate_uuid():
     return str(uuid.uuid4())
@@ -25,6 +25,7 @@ class KnowledgeDoc(Base):
 
     id = Column(String, primary_key=True, default=generate_uuid)
     title = Column(String(255), nullable=False)
+    url = Column(String(2048), nullable=True)
     content = Column(Text, nullable=False)
     category = Column(String(100), nullable=False)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
